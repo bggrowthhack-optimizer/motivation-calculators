@@ -75,7 +75,8 @@
 
   var kpiSliderMax = N.kpi.unit === 'percent' ? 100 : 40000;
 
-  var role = {
+  // ── РОЛЬ 1: Сотрудник (оптометрист/консультант/универсал) ──────────────────
+  var roleEmployee = {
     id: 'сотрудник',
     label: 'Сотрудник',
     groups: [
@@ -158,20 +159,240 @@
     }
   };
 
+  // ── РОЛЬ 2: РОП (Ольга Брежнева) ───────────────────────────────────────────
+  // Модель на основе встреч 26.11 и 30.11.2026:
+  // Оклад 120 000 + % от выручки филиалов (1–2,5% по метрикам) с декомпозицией по 9 филиалам
+  // Предел переменной части: 50% от итоговой зарплаты (120 000 премии → макс. 240 000 всего)
+  // Рабочий бюджет 2027: премия 90 000 → доход 210 000 (ориентир Лилии 205–210 тыс.)
+
+  function ropGradeRate(pctPlan) {
+    // Грейды РОПа: % от выручки филиала в зависимости от выполнения плана
+    if (pctPlan >= 110) return 0.025;
+    if (pctPlan >= 100) return 0.020;
+    if (pctPlan >= 90) return 0.015;
+    if (pctPlan >= 80) return 0.010;
+    return 0.005; // ниже 80%
+  }
+
+  function ropNextGrade(pctPlan) {
+    if (pctPlan < 80) return { порог: 80, ставка: 0.010 };
+    if (pctPlan < 90) return { порог: 90, ставка: 0.015 };
+    if (pctPlan < 100) return { порог: 100, ставка: 0.020 };
+    if (pctPlan < 110) return { порог: 110, ставка: 0.025 };
+    return null;
+  }
+
+  function ropKpiPremium(steps, value) {
+    var p = 0;
+    for (var i = 0; i < steps.length; i++) {
+      if (value >= steps[i].порог) p = steps[i].премия;
+    }
+    return p;
+  }
+
+  function ropNextKpiStep(steps, value) {
+    for (var i = 0; i < steps.length; i++) {
+      if (steps[i].порог > value) return steps[i];
+    }
+    return null;
+  }
+
+  function ropKpiHint(s) {
+    var prem = ropKpiPremium(N.ropKpi.ступени, s.kpiСрЧек);
+    var next = ropNextKpiStep(N.ropKpi.ступени, s.kpiСрЧек);
+    if (!next) {
+      return 'Премия по ср. чеку уже на максимуме — <span class="mono">+' + fmtMoney(prem) + '</span>.';
+    }
+    var gap = next.порог - s.kpiСрЧек;
+    return 'До ср. чека <span class="mono">' + fmtMoney(next.порог) + '</span> не хватает <span class="mono">' +
+      fmtMoney(gap) + '</span> — тогда премия станет <span class="mono">' +
+      fmtMoney(next.премия) + '</span>' + (prem ? ' (сейчас ' + fmtMoney(prem) + ')' : '') + '.';
+  }
+
+  function ropConversionHint(s) {
+    var prem = ropKpiPremium(N.ropKpiConversion.ступени, s.kpiКонверсия);
+    var next = ropNextKpiStep(N.ropKpiConversion.ступени, s.kpiКонверсия);
+    if (!next) {
+      return 'Премия по конверсии уже на максимуме — <span class="mono">+' + fmtMoney(prem) + '</span>.';
+    }
+    var gap = next.порог - s.kpiКонверсия;
+    return 'До конверсии <span class="mono">' + next.порог.toFixed(1) + '%</span> не хватает <span class="mono">' +
+      gap.toFixed(1) + ' п.п.</span> — тогда премия станет <span class="mono">' +
+      fmtMoney(next.премия) + '</span>' + (prem ? ' (сейчас ' + fmtMoney(prem) + ')' : '') + '.';
+  }
+
+  function ropVtlHint(s) {
+    var prem = ropKpiPremium(N.ropKpiVtl.ступени, s.kpiVtl);
+    var next = ropNextKpiStep(N.ropKpiVtl.ступени, s.kpiVtl);
+    if (!next) {
+      return 'Премия по доле ВТЛ уже на максимуме — <span class="mono">+' + fmtMoney(prem) + '</span>.';
+    }
+    var gap = next.порог - s.kpiVtl;
+    return 'До доли ВТЛ <span class="mono">' + next.порог.toFixed(1) + '%</span> не хватает <span class="mono">' +
+      gap.toFixed(1) + ' п.п.</span> — тогда премия станет <span class="mono">' +
+      fmtMoney(next.премия) + '</span>' + (prem ? ' (сейчас ' + fmtMoney(prem) + ')' : '') + '.';
+  }
+
+  var roleRop = {
+    id: 'роп',
+    label: 'РОП (Ольга Брежнева)',
+    groups: [
+      {
+        title: 'База',
+        note: 'Оклад РОПа — фиксированная часть. Переменная часть считается от выручки сети.',
+        fields: [
+          { id: 'оклад', label: 'Оклад РОПа', unit: 'money', slider: false,
+            min: 0, default: N.rop.оклад, key: true },
+          { id: 'лимитПремии', label: 'Потолок переменной части (50% от итоговой зарплаты)', unit: 'money', slider: false,
+            min: 0, default: N.rop.лимитПремии, key: true }
+        ]
+      },
+      {
+        title: 'Выручка сети и выполнение плана',
+        note: 'Суммарная выручка по 9 филиалам. Ставка % от выручки зависит от % выполнения плана сети.',
+        fields: [
+          { id: 'выручкаСети', label: 'Выручка сети за месяц (9 филиалов)', unit: 'money', key: true,
+            min: 0, max: 20000000, step: 100000, default: N.rop.выручкаСетиDefault },
+          { id: 'планПроцент', label: 'Выполнение плана продаж сети', unit: 'percent', key: true,
+            min: 0, max: 140, step: 1, default: 90,
+            marginal: function (s) {
+              var cur = ropGradeRate(s.планПроцент);
+              var ng = ropNextGrade(s.планПроцент);
+              if (!ng) {
+                return 'Максимальная ставка от выручки — <span class="mono">' + pct(cur) + '</span>.';
+              }
+              var gap = ng.порог - s.планПроцент;
+              var jump = (ng.ставка - cur) * s.выручкаСети;
+              return 'До плана <span class="mono">' + ng.порог + '%</span> осталось <span class="mono">' + gap.toFixed(0) +
+                ' п.п.</span> — ставка от выручки вырастет с <span class="mono">' + pct(cur) + '</span> до <span class="mono">' + pct(ng.ставка) + '</span>, это ещё <span class="mono">+' +
+                fmtMoney(jump) + '/мес</span>.';
+            } }
+        ]
+      },
+      {
+        title: 'KPI-премии (добавочные ставки к % от выручки)',
+        note: 'Каждый KPI даёт свой бонус к ставке от выручки. Все бонусы суммируются, но общая премия не превышает потолок.',
+        fields: [
+          { id: 'kpiСрЧек', label: 'Средний чек заказа очков (премия начинается от ' + fmtMoney(N.ropKpi.ступени[0].порог) + ')',
+            unit: 'money', key: true,
+            min: 0, max: 40000, step: 500, default: Math.round(N.ropKpi.ступени[0].порог * 0.85),
+            marginal: function (s) { return ropKpiHint(s); } },
+          { id: 'kpiКонверсия', label: 'Конверсия подбор→заказ (премия начинается от ' + N.ropKpiConversion.ступени[0].порог.toFixed(1) + '%)',
+            unit: 'percent', key: true,
+            min: 0, max: 100, step: 0.5, default: Math.round(N.ropKpiConversion.ступени[0].порог * 0.85 * 10) / 10,
+            marginal: function (s) { return ropConversionHint(s); } },
+          { id: 'kpiVtl', label: 'Доля ВТЛ в заказах (премия начинается от ' + N.ropKpiVtl.ступени[0].порог.toFixed(1) + '%)',
+            unit: 'percent', key: true,
+            min: 0, max: 100, step: 0.5, default: Math.round(N.ropKpiVtl.ступени[0].порог * 0.85 * 10) / 10,
+            marginal: function (s) { return ropVtlHint(s); } }
+        ]
+      }
+    ],
+    compute: function (s) {
+      var baseRate = ropGradeRate(s.планПроцент);
+      var baseProc = baseRate * s.выручкаСети;
+
+      // KPI премии — фиксированные суммы, не проценты
+      var kpiCheque = ropKpiPremium(N.ropKpi.ступени, s.kpiСрЧек);
+      var kpiConv = ropKpiPremium(N.ropKpiConversion.ступени, s.kpiКонверсия);
+      var kpiVtl = ropKpiPremium(N.ropKpiVtl.ступени, s.kpiVtl);
+
+      var totalKpi = kpiCheque + kpiConv + kpiVtl;
+
+      // Итоговая премия = базовый процент от выручки + KPI бонусы, но не выше потолка
+      var rawPremium = baseProc + totalKpi;
+      var premium = Math.min(rawPremium, s.лимитПремии);
+      var capped = rawPremium > s.лимитПремии;
+
+      return {
+        rows: [
+          { label: 'Оклад', value: s.оклад },
+          { label: 'Базовый % от выручки сети — ' + pct(baseRate) + ' (план ' + s.планПроцент + '%)', value: baseProc },
+          { label: '  из них: премия за ср. чек (' + fmtMoney(s.kpiСрЧек) + ')', value: kpiCheque },
+          { label: '  из них: премия за конверсию (' + s.kpiКонверсия.toFixed(1) + '%)', value: kpiConv },
+          { label: '  из них: премия за долю ВТЛ (' + s.kpiVtl.toFixed(1) + '%)', value: kpiVtl },
+          { label: 'Итоговая премия (потолок ' + fmtMoney(s.лимитПремии) + ')' + (capped ? ' — обрезана' : ''), value: premium }
+        ],
+        total: s.оклад + premium,
+        baseRate: baseRate, baseProc: baseProc, kpiCheque: kpiCheque, kpiConv: kpiConv, kpiVtl: kpiVtl, premium: premium, capped: capped
+      };
+    },
+    tip: function (c, s) {
+      var moves = [];
+      var ng = ropNextGrade(s.планПроцент);
+      if (ng) {
+        moves.push({
+          what: 'подтянуть выполнение плана сети до ' + ng.порог + '%',
+          money: (ng.ставка - c.baseRate) * s.выручкаСети
+        });
+      }
+      var nextKpi = ropNextKpiStep(N.ropKpi.ступени, s.kpiСрЧек);
+      if (nextKpi) {
+        moves.push({
+          what: 'поднять ср. чек до ' + fmtMoney(nextKpi.порог),
+          money: nextKpi.премия - c.kpiCheque
+        });
+      }
+      var nextConv = ropNextKpiStep(N.ropKpiConversion.ступени, s.kpiКонверсия);
+      if (nextConv) {
+        moves.push({
+          what: 'поднять конверсию до ' + nextConv.порог.toFixed(1) + '%',
+          money: nextConv.премия - c.kpiConv
+        });
+      }
+      var nextVtl = ropNextKpiStep(N.ropKpiVtl.ступени, s.kpiVtl);
+      if (nextVtl) {
+        moves.push({
+          what: 'поднять долю ВТЛ до ' + nextVtl.порог.toFixed(1) + '%',
+          money: nextVtl.премия - c.kpiVtl
+        });
+      }
+      if (c.capped) {
+        moves.push({
+          what: 'премия упирается в потолок — поднять лимит или оклад',
+          money: 0
+        });
+      }
+      if (!moves.length) {
+        return '<strong>Дальше расти некуда</strong> — все ставки и KPI на максимуме.';
+      }
+      moves.sort(function (a, b) { return b.money - a.money; });
+      var m = moves[0];
+      if (m.money === 0) return '<strong>Ограничение:</strong> ' + m.what;
+      return '<strong>Быстрее всего прибавить:</strong> ' + m.what + ' — это примерно <strong>+' + fmtMoney(m.money) + ' в месяц</strong>.';
+    }
+  };
+
+  // ── Глобальные футер-ноуты для обоих ролей ──────────────────────────────────
+  function ropGradeFootnote() {
+    return '<strong>Базовая ставка от выручки сети по выполнению плана:</strong> <80% — 0,5%; 80–89% — 1,0%; 90–99% — 1,5%; 100–109% — 2,0%; ≥110% — 2,5%.';
+  }
+  function ropKpiFootnote() {
+    var steps = N.ropKpi.ступени.map(function (s) { return 'от ' + fmtMoney(s.порог) + ' — ' + fmtMoney(s.премия); });
+    var conv = N.ropKpiConversion.ступени.map(function (s) { return 'от ' + s.порог.toFixed(1) + '% — ' + fmtMoney(s.премия); });
+    var vtl = N.ropKpiVtl.ступени.map(function (s) { return 'от ' + s.порог.toFixed(1) + '% — ' + fmtMoney(s.премия); });
+    return '<strong>KPI-премии (добавляются к базовой ставке):</strong> ср. чек: ' + steps.join('; ') + '; конверсия: ' + conv.join('; ') + '; доля ВТЛ: ' + vtl.join('; ') + '.';
+  }
+
   MotivationCalculator.init({
     title: 'Калькулятор зарплаты',
     eyebrow: 'Модный взгляд · мотивация персонала',
     favicon: '🕶️',
     theme: { accent: 'oklch(0.62 0.15 55)', accentDark: 'oklch(0.74 0.13 55)' },
-    lede: 'Зарплата = деньги за смены + процент с продаж сотрудника + премия за месячный показатель. Впиши цифры сотрудника, нажми «Зафиксировать как сейчас» — и смотри, что выгоднее всего подтянуть. Никуда ничего не отправляется, это просто калькулятор.',
+    lede: 'Выберите роль: сотрудник (оптометрист/консультант) или РОП. Впишите цифры, нажмите «Зафиксировать как сейчас» — и смотрите, что выгоднее всего подтянуть. Никуда ничего не отправляется.',
     footnotes: [
-      '<strong>Зарплата = деньги за смены + процент с продаж + премия за месячный показатель.</strong>',
-      'Деньги за смены — это количество отработанных смен, умноженное на ставку за каждую. Ставка разная в зависимости от роли в смену: один за двоих (универсал) получает больше, чем работа в паре.',
+      '<strong>Сотрудник: Зарплата = деньги за смены + процент с продаж + премия за месячный показатель.</strong>',
+      'Деньги за смены — количество отработанных смен × ставка за роль (оптометрист / консультант / универсал).',
       gradeFootnote(),
       kpiFootnote(),
-      '<strong>Это черновик.</strong> Ставки за смены и премии за показатель — пример с разговора 06.10, собственник ещё должен их утвердить. Процент с продаж не менялся с 08.09.'
+      '<hr><strong>РОП (Ольга Брежнева): Зарплата = оклад + премия от выручки сети + KPI-премии.</strong>',
+      'Премия = базовый % от выручки 9 филиалов (зависит от % плана) + фиксированные бонусы за ср. чек, конверсию, долю ВТЛ.',
+      'Потолок премии — 50% от итоговой зарплаты (по умолчанию 120 000 ₽). При полном выполнении доход ~210 000 ₽ (ориентир Лилии 205–210 тыс.).',
+      ropGradeFootnote(),
+      ropKpiFootnote(),
+      '<strong>Это черновик.</strong> Все ставки и пороги — примеры с разговоров 26.11 и 30.11.2026. Андрей Климко должен утвердить точные цифры. Вариант с лимитом 50% от оклада (60 000 премии, макс. 180 000 всего) тоже рассматривался — см. artefacts.'
     ],
-    roles: [role]
+    roles: [roleEmployee, roleRop]
   });
 })();
 </script>
